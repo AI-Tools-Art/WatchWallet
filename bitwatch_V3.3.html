@@ -1174,6 +1174,20 @@
 
 						console.log('WebAuthn可用:', webAuthnAvailable.value);
 						console.log('WebAuthn已启用:', webAuthnEnabled.value);
+
+						// 监听页面可见性变化，切换回应用时要求重新验证
+						document.addEventListener('visibilitychange', () => {
+							if (document.visibilityState === 'visible') {
+								// 只有在已解锁状态下才需要重新锁定
+								if (isUnlocked.value) {
+									console.log('应用切换回前台，需要重新验证');
+									isUnlocked.value = false;
+									passwordInput.value = '';
+									passwordError.value = '';
+									// 保留 currentPassword 和 addressList，这样重新验证后不需要重新解密
+								}
+							}
+						});
 					});
 
 					return {
