@@ -665,9 +665,10 @@
 					const fees = ref(null);
 					const isRefreshingAll = ref(false);
 					const shouldCancelRefresh = ref(false); // 取消刷新标志
+					const silentCancelRefresh = ref(false); // 静默取消（切后台等场景，不弹alert）
 					const refreshingSet = ref(new Set());
 					const lastRefreshTime = ref('');
-					const lastRefreshTimestamp = ref(0); // 上次刷新的时间戳
+					const lastRefreshTimestamp = ref(parseInt(localStorage.getItem('lastRefreshTimestamp') || '0')); // 上次刷新的时间戳（持久化）
 					const detailAddress = ref(null);
 					const transactions = ref([]);
 					const loadingTx = ref(false);
@@ -998,8 +999,14 @@
 					async function refreshAllAddresses(isAutoRefresh = false) {
 						console.log(`refreshAllAddresses 调用: isAutoRefresh=${isAutoRefresh}`);
 
-						// 如果正在刷新，点击则取消刷新
+						// 如果正在刷新
 						if (isRefreshingAll.value) {
+							if (isAutoRefresh) {
+								// 自动刷新不应干扰已在运行的刷新，直接跳过
+								console.log('自动刷新：已有刷新在运行，跳过');
+								return;
+							}
+							// 用户手动点击停止按钮 → 取消当前刷新
 							shouldCancelRefresh.value = true;
 							console.log('用户取消刷新');
 							return;
@@ -1027,10 +1034,13 @@
 						try {
 							console.log(`开始刷新 ${addressList.value.length} 个地址...`);
 							for (let i = 0; i < addressList.value.length; i++) {
-								// 检查是否用户取消
+								// 检查是否取消
 								if (shouldCancelRefresh.value) {
 									console.log(`刷新已取消，已完成 ${i}/${addressList.value.length} 个地址`);
-									alert(`❌ 刷新已停止\n\n已完成 ${i}/${addressList.value.length} 个地址的刷新\n成功: ${successCount} | 失败: ${failedCount}`);
+									// 只有用户手动取消才弹alert，静默取消（切后台）不弹
+									if (!silentCancelRefresh.value) {
+										alert(`❌ 刷新已停止\n\n已完成 ${i}/${addressList.value.length} 个地址的刷新\n成功: ${successCount} | 失败: ${failedCount}`);
+									}
 									break;
 								}
 
@@ -1063,6 +1073,7 @@
 							if (!shouldCancelRefresh.value) {
 								lastRefreshTime.value = new Date().toLocaleString();
 								lastRefreshTimestamp.value = Date.now();
+								localStorage.setItem('lastRefreshTimestamp', String(lastRefreshTimestamp.value));
 								console.log(`全部地址刷新完成 - 成功: ${successCount}, 失败: ${failedCount}`);
 
 								// 如果有失败的地址，提示用户
@@ -1084,6 +1095,7 @@
 						} finally {
 							isRefreshingAll.value = false;
 							shouldCancelRefresh.value = false;
+							silentCancelRefresh.value = false;
 						}
 					}
 
@@ -1330,6 +1342,12 @@
 								// 只有在已解锁状态下才需要重新锁定
 								if (isUnlocked.value) {
 									console.log('应用切换回前台，需要重新验证');
+									// 静默取消正在运行的刷新（不弹alert）
+									if (isRefreshingAll.value) {
+										silentCancelRefresh.value = true;
+										shouldCancelRefresh.value = true;
+										console.log('切后台：静默取消正在进行的刷新');
+									}
 									isUnlocked.value = false;
 									passwordInput.value = '';
 									passwordError.value = '';
