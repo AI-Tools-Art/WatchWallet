@@ -62,9 +62,9 @@
 							<i class="fa-solid fa-upload"></i> 导入
 							<input type="file" accept=".json,application/json" @change="importBackup" class="hidden">
 						</label>
-						<button @click="refreshAllAddresses" :disabled="isRefreshingAll" class="bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-xl text-sm font-medium transition flex items-center gap-2 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">
-							<i class="fa-solid fa-rotate" :class="{'animate-spin': isRefreshingAll}"></i> 
-							{{ isRefreshingAll ? '刷新中' : '全部刷新' }}
+						<button @click="refreshAllAddresses" class="text-white px-4 py-2 rounded-xl text-sm font-medium transition flex items-center gap-2 shadow-sm" :class="isRefreshingAll ? 'bg-red-500 hover:bg-red-600' : 'bg-orange-500 hover:bg-orange-600'">
+							<i class="fa-solid" :class="isRefreshingAll ? 'fa-stop' : 'fa-rotate'"></i>
+							{{ isRefreshingAll ? '停止刷新' : '全部刷新' }}
 						</button>
 					</div>
 				</div>
@@ -660,8 +660,10 @@
 					const addressError = ref('');
 					const fees = ref(null);
 					const isRefreshingAll = ref(false);
+					const shouldCancelRefresh = ref(false); // 取消刷新标志
 					const refreshingSet = ref(new Set());
 					const lastRefreshTime = ref('');
+					const lastRefreshTimestamp = ref(0); // 上次刷新的时间戳
 					const detailAddress = ref(null);
 					const transactions = ref([]);
 					const loadingTx = ref(false);
@@ -920,21 +922,58 @@
 					}
 
 					async function refreshAllAddresses() {
-						if (isRefreshingAll.value) return;
+						// 如果正在刷新，点击则取消刷新
+						if (isRefreshingAll.value) {
+							shouldCancelRefresh.value = true;
+							console.log('用户取消刷新');
+							return;
+						}
+
+						// 检查距离上次刷新是否超过3天（3天 = 3 * 24 * 60 * 60 * 1000 毫秒）
+						const threeDaysInMs = 3 * 24 * 60 * 60 * 1000;
+						const now = Date.now();
+						if (lastRefreshTimestamp.value && (now - lastRefreshTimestamp.value) < threeDaysInMs) {
+							const lastRefreshDate = new Date(lastRefreshTimestamp.value);
+							const nextRefreshDate = new Date(lastRefreshTimestamp.value + threeDaysInMs);
+							alert(
+								`⏳ 刷新冷却中\n\n` +
+								`上次刷新时间：${lastRefreshDate.toLocaleString()}\n` +
+								`下次可刷新时间：${nextRefreshDate.toLocaleString()}\n\n` +
+								`为保护API服务稳定性，全量刷新间隔需要3天。`
+							);
+							console.log('距离上次刷新不足3天，跳过刷新');
+							return;
+						}
+
 						isRefreshingAll.value = true;
+						shouldCancelRefresh.value = false;
 						try {
 							console.log(`开始刷新 ${addressList.value.length} 个地址...`);
-							for (const item of addressList.value) {
+							for (let i = 0; i < addressList.value.length; i++) {
+								// 检查是否用户取消
+								if (shouldCancelRefresh.value) {
+									console.log(`刷新已取消，已完成 ${i}/${addressList.value.length} 个地址`);
+									alert(`❌ 刷新已停止\n\n已完成 ${i}/${addressList.value.length} 个地址的刷新`);
+									break;
+								}
+
+								const item = addressList.value[i];
 								await refreshSingleAddress(item.address);
 								// 增加延迟到1秒，避免触发mempool.space的速率限制
 								await new Promise(r => setTimeout(r, 1000));
 							}
-							lastRefreshTime.value = new Date().toLocaleString();
-							console.log('全部地址刷新完成');
+
+							// 只有完整完成才更新时间戳
+							if (!shouldCancelRefresh.value) {
+								lastRefreshTime.value = new Date().toLocaleString();
+								lastRefreshTimestamp.value = Date.now();
+								console.log('全部地址刷新完成');
+							}
 						} catch (e) {
 							console.error('全量刷新出错', e);
 						} finally {
 							isRefreshingAll.value = false;
+							shouldCancelRefresh.value = false;
 						}
 					}
 
