@@ -870,17 +870,12 @@
 					}
 
 					async function fetchBtcToCnyRate() {
-						// 多个API源，依次尝试
+						// 多个API源，依次尝试（优先使用直接提供CNY汇率的源）
 						const sources = [
 							{
 								name: 'Blockchain.info',
 								url: 'https://blockchain.info/ticker',
 								parse: (data) => data.CNY?.last
-							},
-							{
-								name: 'Coinbase',
-								url: 'https://api.coinbase.com/v2/exchange-rates?currency=BTC',
-								parse: (data) => parseFloat(data.data?.rates?.CNY)
 							},
 							{
 								name: 'CoinGecko',
@@ -891,6 +886,11 @@
 								name: 'CryptoCompare',
 								url: 'https://min-api.cryptocompare.com/data/price?fsym=BTC&tsyms=CNY',
 								parse: (data) => data.CNY
+							},
+							{
+								name: 'Coinbase',
+								url: 'https://api.coinbase.com/v2/exchange-rates?currency=BTC',
+								parse: (data) => parseFloat(data.data?.rates?.CNY)
 							}
 						];
 
