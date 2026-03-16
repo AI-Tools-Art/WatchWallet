@@ -694,24 +694,94 @@
 					const MEMPOOL_BASE = 'https://mempool.space/api';
 
 					async function fetchAddressBalance(address) {
-						try {
-							const url = `${MEMPOOL_BASE}/address/${address}`;
-							const controller = new AbortController();
-							const timeoutId = setTimeout(() => controller.abort(), 10000); // 10秒超时
+						// 多数据源配置
+						const sources = [
+							{
+								name: 'mempool.space',
+								fetch: async () => {
+									const url = `${MEMPOOL_BASE}/address/${address}`;
+									const controller = new AbortController();
+									const timeoutId = setTimeout(() => controller.abort(), 8000);
+									try {
+										const res = await fetch(url, { signal: controller.signal });
+										clearTimeout(timeoutId);
+										if (!res.ok) throw new Error(`HTTP ${res.status}`);
+										const data = await res.json();
+										const chain = data.chain_stats || {};
+										const mempool = data.mempool_stats || {};
+										const balance = (chain.funded_txo_sum || 0) - (chain.spent_txo_sum || 0);
+										const unconfirmedBalance = (mempool.funded_txo_sum || 0) - (mempool.spent_txo_sum || 0);
+										return { balance, unconfirmedBalance };
+									} catch (e) {
+										clearTimeout(timeoutId);
+										throw e;
+									}
+								}
+							},
+							{
+								name: 'blockchain.info',
+								fetch: async () => {
+									const url = `https://blockchain.info/balance?active=${address}`;
+									const controller = new AbortController();
+									const timeoutId = setTimeout(() => controller.abort(), 8000);
+									try {
+										const res = await fetch(url, { signal: controller.signal });
+										clearTimeout(timeoutId);
+										if (!res.ok) throw new Error(`HTTP ${res.status}`);
+										const data = await res.json();
+										const addrData = data[address];
+										if (!addrData) throw new Error('No data for address');
+										return {
+											balance: addrData.final_balance || 0,
+											unconfirmedBalance: (addrData.total_received - addrData.final_balance) || 0
+										};
+									} catch (e) {
+										clearTimeout(timeoutId);
+										throw e;
+									}
+								}
+							},
+							{
+								name: 'blockstream.info',
+								fetch: async () => {
+									const url = `https://blockstream.info/api/address/${address}`;
+									const controller = new AbortController();
+									const timeoutId = setTimeout(() => controller.abort(), 8000);
+									try {
+										const res = await fetch(url, { signal: controller.signal });
+										clearTimeout(timeoutId);
+										if (!res.ok) throw new Error(`HTTP ${res.status}`);
+										const data = await res.json();
+										const chain = data.chain_stats || {};
+										const mempool = data.mempool_stats || {};
+										const balance = (chain.funded_txo_sum || 0) - (chain.spent_txo_sum || 0);
+										const unconfirmedBalance = (mempool.funded_txo_sum || 0) - (mempool.spent_txo_sum || 0);
+										return { balance, unconfirmedBalance };
+									} catch (e) {
+										clearTimeout(timeoutId);
+										throw e;
+									}
+								}
+							}
+						];
 
-							const res = await fetch(url, { signal: controller.signal });
-							clearTimeout(timeoutId);
-
-							if (!res.ok) throw new Error(`HTTP ${res.status}`);
-							const data = await res.json();
-							const chain = data.chain_stats || {};
-							const mempool = data.mempool_stats || {};
-							const balance = (chain.funded_txo_sum || 0) - (chain.spent_txo_sum || 0);
-							const unconfirmedBalance = (mempool.funded_txo_sum || 0) - (mempool.spent_txo_sum || 0);
-							return { balance, unconfirmedBalance };
-						} catch (e) {
-							console.warn(`地址余额获取失败 (${address.slice(0,8)}...):`, e.message);
-							throw e; // 重新抛出，让上层处理
+						// 依次尝试每个数据源
+						for (let i = 0; i < sources.length; i++) {
+							const source = sources[i];
+							try {
+								console.log(`[${address.slice(0,8)}...] 尝试数据源: ${source.name}`);
+								const result = await source.fetch();
+								console.log(`[${address.slice(0,8)}...] ✓ ${source.name} 成功`);
+								return result;
+							} catch (e) {
+								console.warn(`[${address.slice(0,8)}...] ✗ ${source.name} 失败:`, e.message);
+								// 如果不是最后一个源，继续尝试下一个
+								if (i === sources.length - 1) {
+									throw new Error(`所有数据源均失败: ${e.message}`);
+								}
+								// 等待一小段时间再尝试下一个源
+								await new Promise(r => setTimeout(r, 500));
+							}
 						}
 					}
 
@@ -947,19 +1017,42 @@
 
 						isRefreshingAll.value = true;
 						shouldCancelRefresh.value = false;
+						let successCount = 0;
+						let failedCount = 0;
+						const failedAddresses = [];
+
 						try {
 							console.log(`开始刷新 ${addressList.value.length} 个地址...`);
 							for (let i = 0; i < addressList.value.length; i++) {
 								// 检查是否用户取消
 								if (shouldCancelRefresh.value) {
 									console.log(`刷新已取消，已完成 ${i}/${addressList.value.length} 个地址`);
-									alert(`❌ 刷新已停止\n\n已完成 ${i}/${addressList.value.length} 个地址的刷新`);
+									alert(`❌ 刷新已停止\n\n已完成 ${i}/${addressList.value.length} 个地址的刷新\n成功: ${successCount} | 失败: ${failedCount}`);
 									break;
 								}
 
 								const item = addressList.value[i];
-								await refreshSingleAddress(item.address);
-								// 增加延迟到1秒，避免触发mempool.space的速率限制
+								const oldLastChecked = item.lastChecked || 0;
+
+								try {
+									await refreshSingleAddress(item.address);
+									// 检查是否成功更新（lastChecked更新）
+									const updatedItem = addressList.value.find(a => a.address === item.address);
+									if (updatedItem && updatedItem.lastChecked > oldLastChecked) {
+										successCount++;
+										console.log(`✓ [${i+1}/${addressList.value.length}] ${item.address.slice(0,8)}... 成功`);
+									} else {
+										failedCount++;
+										failedAddresses.push(item.address.slice(0,12));
+										console.warn(`✗ [${i+1}/${addressList.value.length}] ${item.address.slice(0,8)}... 失败`);
+									}
+								} catch (e) {
+									failedCount++;
+									failedAddresses.push(item.address.slice(0,12));
+									console.error(`✗ [${i+1}/${addressList.value.length}] ${item.address.slice(0,8)}... 异常:`, e.message);
+								}
+
+								// 增加延迟到1秒，避免触发API的速率限制
 								await new Promise(r => setTimeout(r, 1000));
 							}
 
@@ -967,10 +1060,24 @@
 							if (!shouldCancelRefresh.value) {
 								lastRefreshTime.value = new Date().toLocaleString();
 								lastRefreshTimestamp.value = Date.now();
-								console.log('全部地址刷新完成');
+								console.log(`全部地址刷新完成 - 成功: ${successCount}, 失败: ${failedCount}`);
+
+								// 如果有失败的地址，提示用户
+								if (failedCount > 0) {
+									alert(
+										`✅ 刷新完成\n\n` +
+										`总计: ${addressList.value.length} 个地址\n` +
+										`成功: ${successCount} | 失败: ${failedCount}\n\n` +
+										(failedAddresses.length <= 5
+											? `失败地址:\n${failedAddresses.join('\n')}\n\n`
+											: `失败地址过多 (${failedCount}个)，请查看控制台\n\n`) +
+										`失败的地址数据未更新，可稍后单独刷新。`
+									);
+								}
 							}
 						} catch (e) {
 							console.error('全量刷新出错', e);
+							alert(`❌ 刷新异常\n\n${e.message}\n\n已完成: ${successCount}, 失败: ${failedCount}`);
 						} finally {
 							isRefreshingAll.value = false;
 							shouldCancelRefresh.value = false;
